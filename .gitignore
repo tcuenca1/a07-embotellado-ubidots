@@ -1,0 +1,12 @@
+# Credenciales y configuración local
+secrets.h
+.env
+.env.*
+
+# Archivos temporales del sistema y compilación
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+build/
+.pio/
