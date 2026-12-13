@@ -59,7 +59,9 @@ PubSubClient mqtt(espClient);
 bool   lineaActiva       = false;
 float  consignaVelocidad = 24.0;   // 0 - 30 env/min (Downlink cmd_velocidad)
 float  velocidadActual   = 0.0;
-float  nivelLlenado      = 0.0;    // Leído del potenciómetro 10 kΩ (0 - 100 %)
+float  nivelLlenado      = 95.0;   // Valor estable publicado (0 - 100 %)
+float  nivelFiltrado     = 95.0;   // Filtro EMA interno para eliminar ruido ADC Wi-Fi
+bool   potInicializado   = false;
 int    envasesContados   = 0;
 int    envasesRechazados = 0;
 int    estadoEstacion    = 0;      // 0:Paro, 1:Llenado, 2:Tapado, 3:Etiquetado
@@ -69,6 +71,7 @@ float  eficienciaPct     = 100.0;  // % envases aprobados sobre total
 // Temporizadores no bloqueantes
 unsigned long lastTelemetryMs   = 0;
 unsigned long lastPotMs         = 0;
+unsigned long lastFallaPubMs    = 0;
 unsigned long lastCycleMs       = 0;
 unsigned long lastReconnectMs   = 0;
 unsigned long pulsoFlujoHastaMs = 0;
@@ -83,9 +86,11 @@ unsigned long botonInicioMs     = 0;
 unsigned long lastDebounceMs    = 0;
 
 const unsigned long TELEMETRY_INTERVAL_MS = 5000;  // 5 s (cuida 4,000 dots/día STEM)
-const unsigned long POT_INTERVAL_MS       = 250;   // Lectura rápida del potenciómetro
+const unsigned long POT_INTERVAL_MS       = 200;   // Lectura filtrada del potenciómetro
 const unsigned long LONG_PRESS_MS         = 2000;  // 2 s sostenido = Estación bloqueada
 const unsigned long DEBOUNCE_MS           = 50;
+const float         POT_EMA_ALPHA         = 0.18;  // Suavizado exponencial
+const float         POT_DEADBAND_PCT      = 1.2;   // Banda muerta: ignora micro-variaciones < 1.2%
 
 // ===================== 5. CONTROL FÍSICO DE SALIDAS =====================
 void aplicarSalidaBanda(bool encender) {
@@ -144,25 +149,69 @@ void publicarTelemetria(const char* motivo) {
   Serial.printf("[UPLINK %s] %s -> %s\n", motivo, ok ? "OK" : "ERROR", payload);
 }
 
-// ===================== 7. LECTURA DE POTENCIÓMETRO Y PULSADOR =====================
+// ===================== 7. LECTURA DE POTENCIÓMETRO (FILTRO 3 ETAPAS) Y PULSADOR =====================
 void leerPotenciometro() {
-  long sumaAdc = 0;
-  for (int i = 0; i < 8; i++) {
-    sumaAdc += analogRead(PIN_POT_NIVEL);
+  // Etapa 1: 32 muestras con media recortada (descarta 6 menores y 6 mayores para eliminar picos Wi-Fi)
+  int muestras[32];
+  for (int i = 0; i < 32; i++) {
+    muestras[i] = analogRead(PIN_POT_NIVEL);
+    delayMicroseconds(120);
   }
-  nivelLlenado = ((sumaAdc / 8.0) / 4095.0) * 100.0;
-  if (nivelLlenado < 0.0)   nivelLlenado = 0.0;
-  if (nivelLlenado > 100.0) nivelLlenado = 100.0;
-
-  // Si no hay atasco (4) ni falla temporal de tapas (3), evaluar nivel en vivo
-  if (codigoFalla != 4 && millis() >= fallaTapaHastaMs) {
-    int nuevaFalla = 0;
-    if (lineaActiva) {
-      if (nivelLlenado < 85.0)      nuevaFalla = 1; // Subllenado
-      else if (nivelLlenado > 98.0) nuevaFalla = 2; // Sobrellenado / Derrame
+  // Ordenamiento simple (insertion sort) sobre 32 enteros
+  for (int i = 1; i < 32; i++) {
+    int key = muestras[i];
+    int j = i - 1;
+    while (j >= 0 && muestras[j] > key) {
+      muestras[j + 1] = muestras[j];
+      j--;
     }
-    if (nuevaFalla != codigoFalla) {
-      codigoFalla = nuevaFalla;
+    muestras[j + 1] = key;
+  }
+  long sumaCentral = 0;
+  for (int i = 6; i < 26; i++) {
+    sumaCentral += muestras[i];
+  }
+  float lecturaCruda = ((sumaCentral / 20.0) / 4095.0) * 100.0;
+  if (lecturaCruda < 0.0)   lecturaCruda = 0.0;
+  if (lecturaCruda > 100.0) lecturaCruda = 100.0;
+
+  // Etapa 2: Filtro paso-bajo exponencial (EMA)
+  if (!potInicializado) {
+    nivelFiltrado   = lecturaCruda;
+    nivelLlenado    = round(lecturaCruda * 2.0) / 2.0; // Redondeo a 0.5 %
+    potInicializado = true;
+  } else {
+    nivelFiltrado = (POT_EMA_ALPHA * lecturaCruda) + ((1.0 - POT_EMA_ALPHA) * nivelFiltrado);
+  }
+
+  // Etapa 3: Banda muerta (±1.2 %) + ajuste limpio a extremos 0 % y 100 %
+  if (nivelFiltrado <= 1.0) {
+    nivelLlenado = 0.0;
+  } else if (nivelFiltrado >= 99.0) {
+    nivelLlenado = 100.0;
+  } else if (fabs(nivelFiltrado - nivelLlenado) >= POT_DEADBAND_PCT) {
+    nivelLlenado = round(nivelFiltrado * 2.0) / 2.0; // Pasos limpios de 0.5 %
+  }
+
+  // Evaluación con histéresis para evitar oscilaciones en los bordes (85 % y 98 %)
+  if (codigoFalla != 4 && millis() >= fallaTapaHastaMs) {
+    int nuevaFalla = codigoFalla;
+    if (!lineaActiva) {
+      nuevaFalla = 0;
+    } else {
+      if (codigoFalla == 1) {
+        if (nivelLlenado >= 86.0) nuevaFalla = (nivelLlenado > 98.5) ? 2 : 0;
+      } else if (codigoFalla == 2) {
+        if (nivelLlenado <= 97.5) nuevaFalla = (nivelLlenado < 84.5) ? 1 : 0;
+      } else {
+        if (nivelLlenado < 84.5)      nuevaFalla = 1; // Subllenado
+        else if (nivelLlenado > 98.5) nuevaFalla = 2; // Sobrellenado / Derrame
+        else                          nuevaFalla = 0;
+      }
+    }
+    if (nuevaFalla != codigoFalla && (millis() - lastFallaPubMs >= 1500)) {
+      codigoFalla    = nuevaFalla;
+      lastFallaPubMs = millis();
       publicarTelemetria("CAMBIO_ESTADO_NIVEL");
     }
   }
@@ -356,6 +405,7 @@ void setup() {
   pinMode(PIN_LED_FLUJO, OUTPUT);
   pinMode(PIN_BOTON_FALLA, INPUT_PULLUP);
   analogReadResolution(12); // 0 - 4095
+  analogSetPinAttenuation(PIN_POT_NIVEL, ADC_11db); // Rango completo 0 - 3.3 V estable
   aplicarSalidaBanda(false);
   digitalWrite(PIN_LED_FLUJO, LOW);
 
