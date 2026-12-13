@@ -11,8 +11,8 @@ Sistema IoT de supervisión y control bidireccional para una **línea de embotel
 
 ## Características principales
 
-- **Telemetría real continua (Uplink):** Lectura física del nivel de llenado (`0–100 %`) mediante potenciómetro de 10 kΩ en ADC1 (`GPIO 34`), temperatura y humedad ambiental mediante sensor `DHT11` (`GPIO 27`) y máquina de estados de 3 estaciones (`Llenado → Tapado → Etiquetado`).
-- **Control bidireccional con confirmación física (Downlink + ACK):** Arranque/paro remoto desde Ubidots (`cmd_linea`) accionando módulo relé y LED indicador en `GPIO 4`, ajuste de consigna de velocidad (`cmd_velocidad`, `0–30 env/min`) y publicación inmediata de confirmación (`estado_linea_ack`).
+- **Telemetría real continua (Uplink):** Lectura física del nivel de llenado (`0–100 %`) mediante potenciómetro de 10 kΩ en ADC1 (`GPIO 34`), simulación física de fallas por pulsador (`GPIO 32`: clic corto = falta de tapas, mantener 2 s = estación bloqueada con paro físico), máquina de estados de 3 estaciones (`Llenado → Tapado → Etiquetado`) y cálculo de eficiencia de calidad (`eficiencia_pct`).
+- **Control bidireccional con confirmación física (Downlink + ACK):** Arranque/paro remoto desde Ubidots (`cmd_linea`) accionando módulo relé y LED indicador en `GPIO 4`, ajuste de consigna de velocidad (`cmd_velocidad`, `0–30 env/min`) reflejado en el parpadeo del LED azul integrado (`GPIO 2`) y confirmación inmediata (`estado_linea_ack`).
 - **Optimización de cuota STEM:** Empaquetado de telemetría en un único payload JSON cada 5 segundos y publicación inmediata por evento de control para respetar el límite gratuito de `4,000 dots/día`.
 - **Automatización en la nube:** Reglas configuradas en **Ubidots Events** para alarmas de nivel fuera de rango (`< 85 %` o `> 98 %`), estación bloqueada y falta de envases.
 - **Reconexión no bloqueante:** Recuperación automática de Wi-Fi y broker MQTT sin `delay()` bloqueantes en `loop()`.
@@ -23,18 +23,19 @@ Sistema IoT de supervisión y control bidireccional para una **línea de embotel
 
 | Capa | Componentes | Responsabilidad |
 | :--- | :--- | :--- |
-| **1. Sensores y Actuadores** | Potenciómetro 10 kΩ (`GPIO 34`), DHT11 (`GPIO 27`), Relé 5 V + LED 220 Ω (`GPIO 4`) | Adquisición física de nivel y ambiente; accionamiento físico de la banda |
-| **2. Nodo Edge (ESP32)** | ESP32 DevKit 38 pines · Arduino C++ (`WiFi.h`, `PubSubClient`, `DHT`) | Lectura ADC1/DHT11, máquina de estados A07, cliente MQTT no bloqueante |
+| **1. Sensores y Actuadores** | Potenciómetro 10 kΩ (`GPIO 34`), Pulsador 4 pines (`GPIO 32`), Relé 5 V + LED 220 Ω (`GPIO 4`), LED flujo (`GPIO 2`) | Adquisición de nivel, disparo físico de fallas, accionamiento de banda y pulso visual de flujo |
+| **2. Nodo Edge (ESP32)** | ESP32 DevKit 38 pines · Arduino C++ (`WiFi.h`, `PubSubClient`) | Lectura ADC1, enclave local de atasco, máquina de estados A07, cliente MQTT no bloqueante |
 | **3. Transporte** | Wi-Fi 2.4 GHz · MQTT v3.1.1 (`industrial.api.ubidots.com:1883`) | Uplink a `/v1.6/devices/a07-embotellado` y Downlink por `.../lv` |
-| **4. Plataforma IoT** | Ubidots STEM (Devices, Dashboard HMI, Events) | Visualización en tiempo real, histórico, controles Switch/Slider y alarmas |
+| **4. Plataforma IoT** | Ubidots STEM (Devices, Dashboard HMI + HTML Canvas SCADA, Tank, Events) | Animación SCADA en vivo de la banda, histórico, controles Switch/Slider y alarmas |
 
 ### Mapeo de pines (ESP32 de 38 pines, USB hacia abajo)
 
 | Componente | Pin físico ESP32 | GPIO | Conexión |
 | :--- | :---: | :---: | :--- |
 | **Potenciómetro 10 kΩ** | **Pin 5** (izq.) | `GPIO 34` (ADC1) | Extremos a `Pin 1 (3V3)` y `GND común`; cursor central a `Pin 5` |
-| **DHT11** | **Pin 11** (izq.) | `GPIO 27` | `VCC` → `Pin 1 (3V3)`, `OUT` → `Pin 11`, `GND` → `GND común` |
+| **Pulsador 4 pines** | **Pin 7** (izq.) | `GPIO 32` (`INPUT_PULLUP`) | Una pata a `Pin 7`; pata en diagonal opuesta a `GND común` (`Pin 38`) |
 | **Relé 5 V + LED (220 Ω)** | **Pin 26** (der.) | `GPIO 4` | `Pin 26` a fila común → rama 1 directa a `IN` del relé; rama 2 a `R 220 Ω` → ánodo LED → `GND común`. Relé `VCC` → `Pin 19 (Vin 5V)`, `GND` → `GND común` (`Pin 38`) |
+| **LED azul integrado** | En placa | `GPIO 2` | Parpadeo al ritmo de `cmd_velocidad` (flujo de botellas) y alerta rápida en atasco |
 
 ---
 
@@ -44,9 +45,8 @@ Sistema IoT de supervisión y control bidireccional para una **línea de embotel
 
 - Placa **ESP32 DevKit (38 pines)** con cable USB de datos.
 - **Arduino IDE 2.x** con soporte para placas **ESP32** (`ESP32 Dev Module`).
-- Librerías instaladas desde el Gestor de Librerías de Arduino IDE:
+- Librería instalada desde el Gestor de Librerías de Arduino IDE:
   - `PubSubClient` (Nick O'Leary)
-  - `DHT sensor library` (Adafruit) + `Adafruit Unified Sensor`
 - Cuenta gratuita en [Ubidots STEM](https://stem.ubidots.com).
 
 ### Instalación y ejecución

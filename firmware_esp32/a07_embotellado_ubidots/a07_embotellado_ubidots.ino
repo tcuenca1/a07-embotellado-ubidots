@@ -6,23 +6,24 @@
   Asignatura: Internet de las Cosas (IoT) — 6.º A Diurna (UTMACH · 2026-2)
   Plataforma: Ubidots STEM (industrial.api.ubidots.com:1883)
 
-  Hardware real conectado (ESP32 38 pines, USB hacia abajo):
+  Hardware real limpio (ESP32 38 pines, USB hacia abajo — SIN componentes extra):
   - Potenciómetro 10 kΩ -> Pin 5  (GPIO 34, ADC1) : nivel_llenado (0-100 %)
                            Extremos a Pin 1 (3.3 V) y GND común (Pin 38)
-  - Sensor DHT11        -> Pin 11 (GPIO 27)       : temperatura_ambiente, humedad_ambiente
-                           VCC a Pin 1 (3.3 V), GND a GND común
-  - Relé 5V + LED 220 Ω -> Pin 26 (GPIO 4)        : actuador cmd_linea + estado_linea_ack
+  - Pulsador 4 pines    -> Pin 7  (GPIO 32, INPUT_PULLUP) y GND común (Pin 38)
+                           * Clic corto (< 2 s): Falla "Falta de tapas" (rechazo inmediato)
+                           * Mantener >= 2 s   : Falla "Estación bloqueada" (paro físico del relé)
+  - Relé 5V + LED 220 Ω -> Pin 26 (GPIO 4)        : Motor/Banda (cmd_linea + estado_linea_ack)
                            IN del relé conectado ANTES de la resistencia de 220 Ω
                            Relé VCC a Pin 19 (Vin 5V), GND a GND común (Pin 38)
+  - LED azul integrado  -> GPIO 2 (en placa)      : Pulso visual del flujo de botellas
+                           Parpadea al ritmo de cmd_velocidad (o rápido en atasco)
 
-  Librerías requeridas en Arduino IDE:
-  - PubSubClient (Nick O'Leary)
-  - DHT sensor library (Adafruit) + Adafruit Unified Sensor
+  Librería única requerida en Arduino IDE:
+  - PubSubClient (por Nick O'Leary)
 */
 
 #include <WiFi.h>
 #include <PubSubClient.h>
-#include <DHT.h>
 
 // ===================== 1. CONFIGURACIÓN (EDITAR AQUÍ) =====================
 const char* WIFI_SSID     = "TU_WIFI_SSID";             // Red Wi-Fi 2.4 GHz o Hotspot
@@ -35,17 +36,13 @@ const char* DEVICE_LABEL  = "a07-embotellado";
 const char* CLIENT_ID     = "esp32-a07-grupo8";
 
 // Si tu módulo relé se activa con nivel BAJO (LOW), cambia a true.
-// Nota: como el LED comparte GPIO 4 con IN del relé, con false ambos encienden en HIGH.
 const bool RELE_ACTIVO_BAJO = false;
 
 // ===================== 2. PINES HARDWARE REAL =====================
 const int PIN_POT_NIVEL   = 34;  // Pin 5  (izq.) - ADC1 (compatible con Wi-Fi)
-const int PIN_DHT         = 27;  // Pin 11 (izq.) - DHT11 DATA
+const int PIN_BOTON_FALLA = 32;  // Pin 7  (izq.) - INPUT_PULLUP hacia GND común
 const int PIN_ACTUADOR    = 4;   // Pin 26 (der.) - Relé IN (antes de R) + R 220 Ω + LED
-const int PIN_LED_ONBOARD = 2;   // LED integrado del ESP32 (espejo de estado_linea_ack)
-
-#define DHTTYPE DHT11
-DHT dht(PIN_DHT, DHTTYPE);
+const int PIN_LED_FLUJO   = 2;   // LED azul integrado del ESP32 (flujo de botellas / alerta)
 
 // ===================== 3. TÓPICOS UBIDOTS =====================
 char TOPIC_PUBLISH[96];
@@ -55,83 +52,169 @@ char TOPIC_SUB_VEL[128];
 WiFiClient espClient;
 PubSubClient mqtt(espClient);
 
-// ===================== 4. VARIABLES DE PROCESO A07 =====================
-bool   lineaActiva       = false;   // Controlada por Downlink cmd_linea
-float  consignaVelocidad = 24.0;    // Controlada por Downlink cmd_velocidad (0-30 env/min)
+// ===================== 4. VARIABLES DE PROCESO A07 (10/10 STEM) =====================
+// Códigos de falla (codigo_falla):
+// 0 = Normal | 1 = Subllenado (<85%) | 2 = Sobrellenado (>98%)
+// 3 = Falta de tapas (clic corto)    | 4 = Estación bloqueada / Atasco (clic largo >=2s)
+bool   lineaActiva       = false;
+float  consignaVelocidad = 24.0;   // 0 - 30 env/min (Downlink cmd_velocidad)
 float  velocidadActual   = 0.0;
-float  nivelLlenado      = 0.0;     // Leído en vivo del potenciómetro 10 kΩ (0-100 %)
-float  tempAmbiente      = 0.0;     // Leído del DHT11 (°C)
-float  humAmbiente       = 0.0;     // Leído del DHT11 (%)
+float  nivelLlenado      = 0.0;    // Leído del potenciómetro 10 kΩ (0 - 100 %)
 int    envasesContados   = 0;
 int    envasesRechazados = 0;
-int    estadoEstacion    = 0;       // 0:Paro, 1:Llenado, 2:Tapado, 3:Etiquetado
-int    alarmaActiva      = 0;       // 1 si nivel < 85% o > 98% con línea activa
+int    estadoEstacion    = 0;      // 0:Paro, 1:Llenado, 2:Tapado, 3:Etiquetado
+int    codigoFalla       = 0;      // 0..4
+float  eficienciaPct     = 100.0;  // % envases aprobados sobre total
 
-unsigned long lastTelemetryMs = 0;
-unsigned long lastSensorMs    = 0;
-unsigned long lastCycleMs     = 0;
-unsigned long lastReconnectMs = 0;
+// Temporizadores no bloqueantes
+unsigned long lastTelemetryMs   = 0;
+unsigned long lastPotMs         = 0;
+unsigned long lastCycleMs       = 0;
+unsigned long lastReconnectMs   = 0;
+unsigned long pulsoFlujoHastaMs = 0;
+unsigned long fallaTapaHastaMs  = 0;
+unsigned long lastBlinkAlertaMs = 0;
+bool          estadoBlinkAlerta = false;
 
-const unsigned long TELEMETRY_INTERVAL_MS = 5000;  // 5 s para cuidar cuota 4,000 dots/día
-const unsigned long SENSOR_INTERVAL_MS    = 2000;  // Lectura DHT11 + potenciómetro cada 2 s
+// Estado del pulsador físico (debounce + clic corto / largo)
+bool          botonPresionado   = false;
+bool          atascoDisparado   = false;
+unsigned long botonInicioMs     = 0;
+unsigned long lastDebounceMs    = 0;
 
-// ===================== 5. CONTROL FÍSICO DE SALIDA =====================
-void aplicarSalidaLinea(bool encender) {
+const unsigned long TELEMETRY_INTERVAL_MS = 5000;  // 5 s (cuida 4,000 dots/día STEM)
+const unsigned long POT_INTERVAL_MS       = 250;   // Lectura rápida del potenciómetro
+const unsigned long LONG_PRESS_MS         = 2000;  // 2 s sostenido = Estación bloqueada
+const unsigned long DEBOUNCE_MS           = 50;
+
+// ===================== 5. CONTROL FÍSICO DE SALIDAS =====================
+void aplicarSalidaBanda(bool encender) {
   int nivelPin = encender ? (RELE_ACTIVO_BAJO ? LOW : HIGH)
                           : (RELE_ACTIVO_BAJO ? HIGH : LOW);
   digitalWrite(PIN_ACTUADOR, nivelPin);
-  digitalWrite(PIN_LED_ONBOARD, encender ? HIGH : LOW);
 }
 
-// ===================== 6. LECTURA DE SENSORES FÍSICOS =====================
-void leerSensores() {
-  // Promedio de 8 muestras ADC1 para suavizar ruido del potenciómetro
-  long sumaAdc = 0;
-  for (int i = 0; i < 8; i++) {
-    sumaAdc += analogRead(PIN_POT_NIVEL);
-  }
-  float adcPromedio = sumaAdc / 8.0;
-  nivelLlenado = (adcPromedio / 4095.0) * 100.0;
-  if (nivelLlenado < 0.0)   nivelLlenado = 0.0;
-  if (nivelLlenado > 100.0) nivelLlenado = 100.0;
-
-  // Lectura DHT11 (ignora NaN si falla una lectura puntual)
-  float t = dht.readTemperature();
-  float h = dht.readHumidity();
-  if (!isnan(t)) tempAmbiente = t;
-  if (!isnan(h)) humAmbiente  = h;
-
-  // Evaluación local de alarma de nivel (rango aceptable: 85% - 98%)
-  if (lineaActiva && (nivelLlenado < 85.0 || nivelLlenado > 98.0)) {
-    alarmaActiva = 1;
+void calcularEficiencia() {
+  int total = envasesContados + envasesRechazados;
+  if (total == 0) {
+    eficienciaPct = 100.0;
   } else {
-    alarmaActiva = 0;
+    eficienciaPct = (envasesContados * 100.0) / total;
   }
 }
 
-// ===================== 7. PUBLICACIÓN UPLINK (JSON EMPAQUETADO) =====================
+void actualizarLedFlujo() {
+  unsigned long ahora = millis();
+  if (codigoFalla == 4) {
+    // Parpadeo rápido de emergencia en atasco
+    if (ahora - lastBlinkAlertaMs >= 150) {
+      lastBlinkAlertaMs = ahora;
+      estadoBlinkAlerta = !estadoBlinkAlerta;
+      digitalWrite(PIN_LED_FLUJO, estadoBlinkAlerta ? HIGH : LOW);
+    }
+  } else if (ahora < pulsoFlujoHastaMs) {
+    digitalWrite(PIN_LED_FLUJO, HIGH);
+  } else {
+    digitalWrite(PIN_LED_FLUJO, LOW);
+  }
+}
+
+// ===================== 6. PUBLICACIÓN UPLINK (8 UPLINK + 2 DOWNLINK = 10 STEM) =====================
 void publicarTelemetria(const char* motivo) {
   if (!mqtt.connected()) return;
+  calcularEficiencia();
 
-  // Publica 8 variables de telemetría + 2 de control (cmd_linea, cmd_velocidad) = 10 vars (límite Ubidots STEM)
   char payload[320];
   snprintf(
     payload, sizeof(payload),
     "{\"nivel_llenado\":%.1f,\"velocidad_linea\":%.1f,\"envases_contados\":%d,"
     "\"envases_rechazados\":%d,\"estado_estaciones\":%d,\"estado_linea_ack\":%d,"
-    "\"temperatura_ambiente\":%.1f,\"humedad_ambiente\":%.1f}",
+    "\"codigo_falla\":%d,\"eficiencia_pct\":%.1f}",
     nivelLlenado,
     velocidadActual,
     envasesContados,
     envasesRechazados,
     estadoEstacion,
     lineaActiva ? 1 : 0,
-    tempAmbiente,
-    humAmbiente
+    codigoFalla,
+    eficienciaPct
   );
 
   bool ok = mqtt.publish(TOPIC_PUBLISH, payload);
   Serial.printf("[UPLINK %s] %s -> %s\n", motivo, ok ? "OK" : "ERROR", payload);
+}
+
+// ===================== 7. LECTURA DE POTENCIÓMETRO Y PULSADOR =====================
+void leerPotenciometro() {
+  long sumaAdc = 0;
+  for (int i = 0; i < 8; i++) {
+    sumaAdc += analogRead(PIN_POT_NIVEL);
+  }
+  nivelLlenado = ((sumaAdc / 8.0) / 4095.0) * 100.0;
+  if (nivelLlenado < 0.0)   nivelLlenado = 0.0;
+  if (nivelLlenado > 100.0) nivelLlenado = 100.0;
+
+  // Si no hay atasco (4) ni falla temporal de tapas (3), evaluar nivel en vivo
+  if (codigoFalla != 4 && millis() >= fallaTapaHastaMs) {
+    int nuevaFalla = 0;
+    if (lineaActiva) {
+      if (nivelLlenado < 85.0)      nuevaFalla = 1; // Subllenado
+      else if (nivelLlenado > 98.0) nuevaFalla = 2; // Sobrellenado / Derrame
+    }
+    if (nuevaFalla != codigoFalla) {
+      codigoFalla = nuevaFalla;
+      publicarTelemetria("CAMBIO_ESTADO_NIVEL");
+    }
+  }
+}
+
+void leerBotonFallas() {
+  bool lecturaActiva = (digitalRead(PIN_BOTON_FALLA) == LOW); // INPUT_PULLUP: LOW = presionado
+  unsigned long ahora = millis();
+
+  if (lecturaActiva && !botonPresionado) {
+    if (ahora - lastDebounceMs > DEBOUNCE_MS) {
+      botonPresionado = true;
+      atascoDisparado = false;
+      botonInicioMs   = ahora;
+      lastDebounceMs  = ahora;
+    }
+  }
+  else if (lecturaActiva && botonPresionado) {
+    // Mantener >= 2 s -> FALLA CRÍTICA: ESTACIÓN BLOQUEADA / ATASCO (Enclave local)
+    if (!atascoDisparado && (ahora - botonInicioMs >= LONG_PRESS_MS)) {
+      atascoDisparado = true;
+      lineaActiva     = false;
+      velocidadActual = 0.0;
+      estadoEstacion  = 0;
+      codigoFalla     = 4;
+      aplicarSalidaBanda(false); // Paro físico inmediato del Relé + LED
+      Serial.println("[BOTON LARGO >=2s] ATASCO / ESTACION BLOQUEADA -> Paro físico del Relé!");
+      publicarTelemetria("FALLA_ATASCO_EDGE");
+    }
+  }
+  else if (!lecturaActiva && botonPresionado) {
+    unsigned long duracion = ahora - botonInicioMs;
+    botonPresionado = false;
+    lastDebounceMs  = ahora;
+
+    // Clic corto (< 2 s) -> FALLA: FALTA DE TAPAS (envase rechazado)
+    if (!atascoDisparado && duracion >= DEBOUNCE_MS) {
+      if (lineaActiva) {
+        envasesRechazados++;
+        codigoFalla       = 3;
+        fallaTapaHastaMs  = ahora + 6000; // Visible 6 s en SCADA
+        pulsoFlujoHastaMs = ahora + 300;
+        Serial.println("[BOTON CORTO] FALLA: FALTA DE TAPAS -> Envase rechazado (+1)!");
+        publicarTelemetria("FALLA_FALTA_TAPAS");
+      } else if (codigoFalla == 4) {
+        // Si estaba bloqueada en paro, un clic corto despeja el estado de alarma local
+        codigoFalla = 0;
+        Serial.println("[BOTON CORTO] Alarma de atasco despejada localmente. Lista para arranque.");
+        publicarTelemetria("DESPEJE_ATASCO");
+      }
+    }
+  }
 }
 
 // ===================== 8. RECEPCIÓN DOWNLINK (CALLBACK MQTT) =====================
@@ -147,14 +230,17 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 
   if (String(topic) == String(TOPIC_SUB_LINEA)) {
     lineaActiva = (val >= 0.5);
-    aplicarSalidaLinea(lineaActiva);
+    aplicarSalidaBanda(lineaActiva);
     if (!lineaActiva) {
       estadoEstacion  = 0;
       velocidadActual = 0.0;
-      alarmaActiva    = 0;
+      if (codigoFalla != 4) codigoFalla = 0;
     } else {
+      // Arrancar desde Ubidots despeja el bloqueo anterior y retoma estación 1
+      codigoFalla     = 0;
       estadoEstacion  = 1;
       velocidadActual = consignaVelocidad;
+      pulsoFlujoHastaMs = millis() + 150;
     }
     Serial.printf("  -> Línea %s | Relé/LED actualizado | ACK enviado.\n",
                   lineaActiva ? "INICIADA (ON)" : "DETENIDA (OFF)");
@@ -172,7 +258,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   }
 }
 
-// ===================== 9. CONEXIÓN WI-FI Y MQTT NO BLOQUEANTE =====================
+// ===================== 9. WI-FI Y MQTT NO BLOQUEANTES =====================
 void conectarWiFi() {
   if (WiFi.status() == WL_CONNECTED) return;
   Serial.printf("\n[Wi-Fi] Conectando a %s", WIFI_SSID);
@@ -186,7 +272,7 @@ void conectarWiFi() {
   if (WiFi.status() == WL_CONNECTED) {
     Serial.printf("\n[Wi-Fi] Conectado! IP: %s\n", WiFi.localIP().toString().c_str());
   } else {
-    Serial.println("\n[Wi-Fi] Sin conexión aún, reintentará automáticamente.");
+    Serial.println("\n[Wi-Fi] Sin conexión aún, operando en Edge y reintentando...");
   }
 }
 
@@ -203,33 +289,38 @@ void reconectarMQTT() {
     Serial.println("CONECTADO!");
     mqtt.subscribe(TOPIC_SUB_LINEA);
     mqtt.subscribe(TOPIC_SUB_VEL);
-    Serial.printf("[MQTT] Suscrito a:\n  - %s\n  - %s\n", TOPIC_SUB_LINEA, TOPIC_SUB_VEL);
-    leerSensores();
+    leerPotenciometro();
     publicarTelemetria("INICIO_CONEXION");
   } else {
     Serial.printf("FALLÓ (rc=%d). Reintentando en 4 s...\n", mqtt.state());
   }
 }
 
-// ===================== 10. MÁQUINA DE ESTADOS A07 =====================
+// ===================== 10. MÁQUINA DE ESTADOS A07 + PULSO LED =====================
 void actualizarProcesoA07() {
-  if (!lineaActiva) {
-    estadoEstacion  = 0;
-    velocidadActual = 0.0;
+  if (!lineaActiva || consignaVelocidad < 1.0) {
+    if (!lineaActiva) {
+      estadoEstacion  = 0;
+      velocidadActual = 0.0;
+    } else {
+      velocidadActual = 0.0;
+    }
     return;
   }
 
-  unsigned long intervaloEstacion = (consignaVelocidad > 1.0)
-                                    ? (unsigned long)(20000.0 / consignaVelocidad)
-                                    : 4000;
-  if (intervaloEstacion < 600) intervaloEstacion = 600;
+  // Cada envase completo tiene 3 estaciones (Llenado -> Tapado -> Etiquetado)
+  // A 24 env/min = 2.5 s por botella => ~833 ms por estación
+  unsigned long intervaloEstacion = (unsigned long)(20000.0 / consignaVelocidad);
+  if (intervaloEstacion < 350) intervaloEstacion = 350;
 
   if (millis() - lastCycleMs >= intervaloEstacion) {
     lastCycleMs = millis();
     estadoEstacion++;
+    pulsoFlujoHastaMs = millis() + 120; // Destello visible del LED azul en cada paso
+
     if (estadoEstacion > 3) {
       estadoEstacion = 1;
-      // Clasifica el envase según el nivel real leído del potenciómetro (85% - 98%)
+      // Clasifica botella según nivel físico real del potenciómetro (85% - 98%)
       if (nivelLlenado < 85.0 || nivelLlenado > 98.0) {
         envasesRechazados++;
       } else {
@@ -247,12 +338,13 @@ void leerComandosSerial() {
     if (c == 'R') {
       envasesContados   = 0;
       envasesRechazados = 0;
+      eficienciaPct     = 100.0;
       Serial.println("[TEST] Contadores reiniciados a 0.");
       publicarTelemetria("RESET_CONTADORES");
     } else if (c == 'S') {
-      leerSensores();
-      Serial.printf("[SENSORES] Nivel=%.1f%% | Temp=%.1f C | Hum=%.1f%% | Linea=%s\n",
-                    nivelLlenado, tempAmbiente, humAmbiente, lineaActiva ? "ON" : "OFF");
+      Serial.printf("[ESTADO] Linea=%s | Vel=%.1f | Est=%d | Nivel=%.1f%% | OK=%d | Rej=%d | Falla=%d\n",
+                    lineaActiva ? "ON" : "OFF", velocidadActual, estadoEstacion,
+                    nivelLlenado, envasesContados, envasesRechazados, codigoFalla);
     }
   }
 }
@@ -261,19 +353,20 @@ void leerComandosSerial() {
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_ACTUADOR, OUTPUT);
-  pinMode(PIN_LED_ONBOARD, OUTPUT);
+  pinMode(PIN_LED_FLUJO, OUTPUT);
+  pinMode(PIN_BOTON_FALLA, INPUT_PULLUP);
   analogReadResolution(12); // 0 - 4095
-  aplicarSalidaLinea(false);
-
-  dht.begin();
+  aplicarSalidaBanda(false);
+  digitalWrite(PIN_LED_FLUJO, LOW);
 
   snprintf(TOPIC_PUBLISH,   sizeof(TOPIC_PUBLISH),   "/v1.6/devices/%s", DEVICE_LABEL);
   snprintf(TOPIC_SUB_LINEA, sizeof(TOPIC_SUB_LINEA), "/v1.6/devices/%s/cmd_linea/lv", DEVICE_LABEL);
   snprintf(TOPIC_SUB_VEL,   sizeof(TOPIC_SUB_VEL),   "/v1.6/devices/%s/cmd_velocidad/lv", DEVICE_LABEL);
 
   Serial.println("\n=== Grupo 8 | Caso A07 — ESP32 Real <-> Ubidots STEM ===");
-  Serial.println("Pines: Pot 10k=GPIO34 (Pin 5) | DHT11=GPIO27 (Pin 11) | Rele+LED=GPIO4 (Pin 26)");
-  Serial.println("Comandos Serie: [S] Ver sensores | [R] Reiniciar contadores");
+  Serial.println("Pines: Pot 10k=GPIO34 (Pin 5) | Botón=GPIO32 (Pin 7) | Relé+LED=GPIO4 (Pin 26) | Flujo=GPIO2");
+  Serial.println("Botón: Clic corto = Falta de tapas | Mantener 2s = Atasco (paro físico)");
+  Serial.println("Serie: [S] Estado | [R] Reset contadores");
 
   conectarWiFi();
   mqtt.setServer(MQTT_BROKER, MQTT_PORT);
@@ -289,13 +382,15 @@ void loop() {
   }
 
   leerComandosSerial();
+  leerBotonFallas();
 
-  if (millis() - lastSensorMs >= SENSOR_INTERVAL_MS) {
-    lastSensorMs = millis();
-    leerSensores();
+  if (millis() - lastPotMs >= POT_INTERVAL_MS) {
+    lastPotMs = millis();
+    leerPotenciometro();
   }
 
   actualizarProcesoA07();
+  actualizarLedFlujo();
 
   if (millis() - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
     lastTelemetryMs = millis();

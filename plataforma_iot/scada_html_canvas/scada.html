@@ -1,0 +1,74 @@
+<div class="scada-wrap">
+  <div class="scada-header">
+    <div>
+      <span class="scada-title">LÍNEA DE EMBOTELLADO A07 — SCADA EN VIVO</span>
+      <span class="scada-sub" id="scada-sync">Conectando a Ubidots STEM...</span>
+    </div>
+    <div id="scada-badge" class="badge badge-stop">PARO</div>
+  </div>
+
+  <div class="scada-stage">
+    <svg viewBox="0 0 760 230" class="scada-svg" xmlns="http://www.w3.org/2000/svg">
+      <!-- Fondo estaciones -->
+      <rect x="35"  y="14" width="185" height="96" rx="10" class="st-box" id="st-box-1"/>
+      <rect x="285" y="14" width="185" height="96" rx="10" class="st-box" id="st-box-2"/>
+      <rect x="535" y="14" width="185" height="96" rx="10" class="st-box" id="st-box-3"/>
+
+      <text x="127" y="34" text-anchor="middle" class="st-title">1. LLENADO</text>
+      <text x="377" y="34" text-anchor="middle" class="st-title">2. TAPADO</text>
+      <text x="627" y="34" text-anchor="middle" class="st-title">3. ETIQUETADO</text>
+
+      <!-- Boquilla Estación 1 -->
+      <rect x="115" y="44" width="24" height="22" rx="3" fill="#475569"/>
+      <rect x="122" y="66" width="10" height="12" fill="#94a3b8"/>
+      <rect x="124" y="78" width="6"  height="46" fill="#38bdf8" id="liquid-stream" opacity="0"/>
+
+      <!-- Cabezal Estación 2 -->
+      <rect x="361" y="44" width="32" height="16" rx="3" fill="#475569"/>
+      <rect x="369" y="60" width="16" height="22" rx="2" fill="#f59e0b" id="capper-head"/>
+
+      <!-- Etiquetadora Estación 3 -->
+      <rect x="610" y="46" width="34" height="26" rx="4" fill="#475569"/>
+      <circle cx="627" cy="59" r="7" fill="#22c55e" id="label-lamp"/>
+
+      <!-- Botella 1 (en Llenado) -->
+      <g id="bottle-1" transform="translate(105, 102)">
+        <rect x="14" y="0"  width="16" height="12" rx="2" fill="#cbd5e1"/>
+        <rect x="4"  y="12" width="36" height="62" rx="6" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+        <rect x="6"  y="26" width="32" height="46" rx="4" fill="#38bdf8" id="b1-liquid"/>
+        <text x="22" y="54" text-anchor="middle" class="b-pct" id="b1-text">0%</text>
+      </g>
+
+      <!-- Botella 2 (en Tapado) -->
+      <g id="bottle-2" transform="translate(355, 102)">
+        <rect x="12" y="-5" width="20" height="7" rx="2" fill="#f59e0b" id="b2-cap" opacity="0.25"/>
+        <rect x="14" y="2"  width="16" height="10" rx="2" fill="#cbd5e1"/>
+        <rect x="4"  y="12" width="36" height="62" rx="6" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+        <rect x="6"  y="22" width="32" height="50" rx="4" fill="#38bdf8" id="b2-liquid"/>
+      </g>
+
+      <!-- Botella 3 (en Etiquetado) -->
+      <g id="bottle-3" transform="translate(605, 102)">
+        <rect x="12" y="-5" width="20" height="7" rx="2" fill="#f59e0b" id="b3-cap"/>
+        <rect x="14" y="2"  width="16" height="10" rx="2" fill="#cbd5e1"/>
+        <rect x="4"  y="12" width="36" height="62" rx="6" fill="#1e293b" stroke="#94a3b8" stroke-width="2"/>
+        <rect x="6"  y="22" width="32" height="50" rx="4" fill="#38bdf8" id="b3-liquid"/>
+        <rect x="8"  y="38" width="28" height="18" rx="2" fill="#22c55e" id="b3-label"/>
+        <text x="22" y="50" text-anchor="middle" class="b-tag" id="b3-tag">A07</text>
+      </g>
+
+      <!-- Banda Transportadora -->
+      <rect x="18" y="180" width="724" height="28" rx="14" fill="#0f172a" stroke="#475569" stroke-width="2"/>
+      <line x1="36" y1="194" x2="724" y2="194" stroke="#38bdf8" stroke-width="4" stroke-dasharray="18 14" id="belt-line"/>
+      <circle cx="38"  cy="194" r="9" fill="#64748b"/>
+      <circle cx="722" cy="194" r="9" fill="#64748b"/>
+    </svg>
+  </div>
+
+  <div class="scada-kpis">
+    <div class="kpi"><span class="k-lbl">Nivel Potenciómetro</span><span class="k-val" id="k-nivel">0.0 %</span></div>
+    <div class="kpi"><span class="k-lbl">Velocidad Real</span><span class="k-val" id="k-vel">0 env/min</span></div>
+    <div class="kpi"><span class="k-lbl">Aprobados / Rechazados</span><span class="k-val" id="k-prod">0 / 0</span></div>
+    <div class="kpi"><span class="k-lbl">Calidad / Eficiencia</span><span class="k-val" id="k-efi">100.0 %</span></div>
+  </div>
+</div>
