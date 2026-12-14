@@ -1,92 +1,31 @@
-# 02 — Hardware, pines y cableado
+# Guía Definitiva de Pines y Cableado — Proyecto A07 (ESP32 38 Pines)
 
-Referencias visuales: `capturas/00_pinout_esp32_38pines_esp32io.png`, `06_pinout_esp32_varias_vistas.jpg` y `08_protoboard_foto_esp32_montado.jpg`. Los diagramas de cableado dibujados durante la sesión se mostraron en el chat y no quedaron como archivos; las tablas de abajo contienen la misma información.
+Referencias visuales en esta carpeta: `00_pinout_esp32_38pines_esp32io.png`, `06_pinout_esp32_varias_vistas.jpg` y `08_protoboard_foto_esp32_montado.jpg`.
 
-## Pines del ESP32 (resumen)
-| Tipo | Pines |
-|---|---|
-| Solo entrada, sin pull-up | GPIO 34, 35, 36, 39 |
-| No usar (flash) | GPIO 6 a 11 |
-| Cuidado en el arranque | GPIO 0, 2, 12, 15 (y 5 con matices) |
-| Seguros | 4, 13, 14, 16 a 19, 21 a 23, 25 a 27, 32, 33 |
-| Del USB (no tocar) | GPIO 1 (TX0) y 3 (RX0) |
-| I2C | SDA = 21, SCL = 22 |
-| SPI | MOSI = 23, MISO = 19, SCK = 18, CS = 5 |
-| UART2 | TX = 17, RX = 16 |
-| LED integrado | GPIO 2 |
-| ADC con WiFi | usar solo ADC1 (GPIO 32 a 39); ADC2 no funciona con WiFi activo |
+> **Orientación de la placa:** Coloca el ESP32 (38 pines) con el **puerto USB apuntando hacia abajo**.
+> - **Lado izquierdo:** Pines **1 (arriba)** hasta **19 (abajo)**.
+> - **Lado derecho:** Pines **38 (arriba)** hasta **20 (abajo)**.
 
-## Numeración física (la del diagrama oficial)
-- Con la placa y el **USB hacia abajo**: lado izquierdo pines **1 (arriba) a 19 (abajo)**, lado derecho **38 (arriba) a 20 (abajo)**.
-- Pin 1 = 3V3, pin 14 = GND, pin 19 = Vin (5 V), pin 32 y 38 = GND.
+---
 
-## Asignación de pines del proyecto
-| Función | GPIO | Pin n.º | Lado |
-|---|---|---|---|
-| DHT DATA | 27 | 11 | izquierdo |
-| LED 1 (verde) | 4 | 26 | derecho |
-| LED 2 (rojo/estado) | 17 | 28 | derecho |
-| Botón (con INPUT_PULLUP) | 32 | 7 | izquierdo |
-| Relé IN | 26 | 10 | izquierdo |
-| 3V3 | — | 1 | izquierdo |
-| GND | — | 14 y 32 | izq. y der. |
-| 5 V para el relé | — | 19 (Vin) | izquierdo |
+## 1. Mapa definitivo de conexiones (Circuito limpio A07 — Sin DHT11)
 
-Ninguno es pin de flash, de arranque ni del USB.
+| Componente | Pin físico ESP32 | GPIO | Conexión exacta | Función en A07 (Línea de Embotellado) |
+| :--- | :---: | :---: | :--- | :--- |
+| **Alimentación lógica 3.3 V** | **Pin 1** (izq., arriba) | `3V3` | Hacia un extremo del **Potenciómetro 10 kΩ** | Referencia de 3.3 V para el ADC1 *(nunca usar 5 V aquí)* |
+| **Alimentación Relé 5 V** | **Pin 19** (izq., abajo) | `Vin 5V` | Cable macho-hembra hacia **`VCC` del Relé** | Alimenta la bobina del módulo relé de 5 V |
+| **Tierra común (GND)** | **Pin 38** (der., arriba) | `GND` | Hacia el **riel/fila GND común** de la protoboard | Referencia común para Relé `GND`, cátodo del LED, extremo 2 del Potenciómetro y una pata del Pulsador |
+| **Potenciómetro 10 kΩ** | **Pin 5** (izq., 5.º desde arriba) | `GPIO 34` (`ADC1`) | • Extremo 1 → `Pin 1 (3V3)`<br>• Pata central (cursor) → **`Pin 5 (GPIO 34)`**<br>• Extremo 2 → **`GND común`** (`Pin 38`) | **Sensor físico de `nivel_llenado` (0–100 %):** `85–98 %` OK · `< 85 %` Subllenado · `> 98 %` Sobrellenado |
+| **Pulsador de 4 pines** | **Pin 7** (izq., 7.º desde arriba) | `GPIO 32` (`INPUT_PULLUP`) | Colocado cruzando el canal central:<br>• 1 pata de un lado → **`Pin 7 (GPIO 32)`**<br>• 1 pata en **diagonal opuesta** → **`GND común`** (`Pin 38`) | **Simulador físico de fallas (sin resistencia externa):**<br>• **Clic corto (< 2 s):** Falta de tapas (`codigo_falla = 3`, +1 rechazo)<br>• **Mantener ≥ 2 s:** Estación bloqueada / Atasco (`codigo_falla = 4`, paro físico inmediato del Relé) |
+| **Módulo Relé 5 V + LED + R 220 Ω** | **Pin 26** (der.) | `GPIO 4` | El cable del **`Pin 26`** llega a una fila de la protoboard y desde esa **misma fila** salen 2 caminos separados:<br>1. Directo al pin **`IN` del Relé** *(antes de la resistencia)*<br>2. Hacia **R 220 Ω** → **pata larga (+) del LED** → **pata corta (−)** a **`GND común`**<br>*(Relé `VCC` → `Pin 19`, Relé `GND` → `GND común`)* | **Actuador principal de banda/motor (`cmd_linea` Downlink + `estado_linea_ack` Uplink):** enciende fijo en marcha y se corta localmente en atasco |
+| **LED azul integrado** | En placa | `GPIO 2` | Integrado en el ESP32 *(no requiere cables)* | **Flujo visual de botellas:** parpadea al ritmo real de `cmd_velocidad` (y parpadeo rápido de alerta en atasco) |
 
-## Lo que va en la protoboard y lo que no
-| Pieza | ¿En la protoboard? |
-|---|---|
-| ESP32 | Sí, a horcajadas en el canal central, sin USB mientras se cablea |
-| Módulo DHT | Sí, sus 3 pines en 3 filas seguidas |
-| LED y resistencias de 220 Ω | Sí, las patas hacen de cable |
-| Botón de 4 patas | Sí, cruzando el canal central |
-| **Relé** | **No**: se conecta con los macho-hembra |
-| Resistencias de 10 kΩ | De reserva (el botón usa la pull-up interna del ESP32) |
+---
 
-## Cómo funciona la protoboard
-- Cada **fila numerada** une sus 5 huecos de un lado: izquierda (j, i, h, g, f) o derecha (a, b, c, d, e).
-- El canal central separa ambos lados: no hay conexión entre ellos.
-- Cada pin del ESP32 ocupa un hueco de su fila; los demás huecos de esa fila son "ese mismo pin".
+## 2. Reglas de verificación antes de conectar el USB
 
-## Posición del ESP32 en tu protoboard (según la foto)
-- Ocupa las **filas 14 a 32**.
-- Pines izquierdos en la columna **i** (hueco libre: **j**); pines derechos en la columna **d** (hueco libre: **e**).
-- Pin izquierdo `n` está en la fila `33 − n`; pin derecho `n` está en la fila `n − 6`. **Las filas son aproximadas (±1): cuenta siempre desde el pin.**
-
-## Jumpers macho-macho (7)
-| N.º | De (hueco libre del pin) | A |
-|---|---|---|
-| 1 | Pin 1, 3V3: **j32** | **i42** (VCC del DHT) |
-| 2 | Pin 11, GPIO27: **j22** | **i41** (DATA del DHT) |
-| 3 | Pin 14, GND: **j19** | **i40** (GND del DHT) |
-| 4 | Pin 7, GPIO32: **j26** | **i44** (botón) |
-| 5 | Pin 32, GND: **e26** | **e46** (GND común de LED y botón) |
-| 6 | Pin 28, GPIO17: **e22** | **e48** (LED 2) |
-| 7 | Pin 26, GPIO4: **e20** | **e50** (LED 1) |
-
-En la foto ya había un jumper rojo del pin 1 hacia el riel derecho; se debe sacar del riel y llevarlo a i42.
-
-## Componentes en la protoboard
-- **DHT**: pines en **j42, j41, j40**, con el cuerpo colgando a la izquierda. Orden dibujado: VCC arriba, DATA en medio, GND abajo. **Leer las letras impresas del módulo** y ajustar si es otro.
-- **Botón**: patas izquierdas en **f44 y f46**, derechas en **a44 y a46**.
-- **LED 1**: pata corta en b46, pata larga en b47. Resistencia de 220 Ω de **d47 a d50**.
-- **LED 2**: pata corta en d46, pata larga en d45. Resistencia de 220 Ω de **c45 a c48**.
-- La fila 46 es el GND común (cátodos, pata del botón y jumper 5).
-- Si el botón parece siempre pulsado, girarlo 90°.
-
-## Relé (fuera de la protoboard)
-- `VCC` del relé con macho-hembra a **j14** (pin 19, Vin 5 V).
-- `IN` del relé con el otro macho-hembra a **j23** (pin 10, GPIO26).
-- `GND` del relé: **falta un tercer cable hembra**; dejarlo sin conectar hasta tenerlo.
-- Los bornes **NO, COM, NC** no se conectan a nada en las prácticas (solo se oye el "clic"). **No conectar 110 o 220 V.**
-- Muchos módulos con optoacoplador se activan con nivel BAJO; probar y, si es así, invertir `RELE_ON` y `RELE_OFF` en el código.
-
-## Orden recomendado de armado
-1. Fase 1 (lo que piden las guías): DHT + LED 1 (jumpers 1, 2, 3, 5 y 7).
-2. Fase 2: botón (jumper 4) y LED 2 (jumper 6).
-3. Fase 3: relé, cuando haya un tercer cable.
-4. Conectar el USB al final.
-
-## Antes de empezar
-Comprobar que junto a cada pin quede un hueco libre en su fila. En la foto se ve que sí (un hueco libre por lado).
+1. **Relé `IN` siempre ANTES de la resistencia de 220 Ω:** el cable del `Pin 26 (GPIO 4)` y el cable `IN` del relé comparten directamente la misma fila de la protoboard. Nunca conectar `IN` del lado del LED (el LED cae a ~2 V y el relé no activaría).
+2. **Potenciómetro siempre a 3.3 V (`Pin 1`), NUNCA a `Vin 5V` (`Pin 19`):** los pines ADC del ESP32 solo admiten 0–3.3 V. Si al girar en sentido horario baja en vez de subir el `%`, intercambia los dos cables de las patas extremas (`3V3` ↔ `GND`).
+3. **Pulsador en diagonal:** en botones de 4 patas, conectar dos patas en diagonal opuesta garantiza que el botón esté normalmente abierto (si pareciera siempre presionado, gíralo 90°).
+4. **Bornes de potencia del relé (`NO`, `COM`, `NC`):** dejarlos desconectados en la práctica académica (**no conectar 110 V / 220 V**). Si el relé activa en nivel BAJO, cambiar `RELE_ACTIVO_BAJO = true` en `a07_embotellado_ubidots.ino`.
+5. **Solo pines seguros y ADC1:** `GPIO 34` pertenece a **ADC1** (funciona con Wi-Fi activo; ADC2 no sirve con Wi-Fi), y ninguno de los pines usados (`4`, `32`, `34`, `2`) interfiere con el arranque ni con la memoria flash.

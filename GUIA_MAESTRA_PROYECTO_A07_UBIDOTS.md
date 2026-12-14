@@ -21,18 +21,19 @@ Sí, la base es conectar un **ESP32 real en protoboard física** con sensores y 
 
 ## 2. Traducción del Caso A07 a Hardware Real (Configuración Confirmada al 13 dic 2026)
 
-### 2.1. Montaje Físico Actual del Equipo (Listo para clase lunes 14 dic)
+### 2.1. Montaje Físico Definitivo del Equipo (Circuito limpio sin DHT11)
 
-Con los componentes que tienes disponibles y ya cableados (incluyendo la corrección del relé antes de la resistencia de 220 Ω y el potenciómetro de 10 kΩ adicional), el mapeo real para **A07 — Línea de Embotellado** queda así:
+Con los componentes finales cableados y verificados (incluyendo la derivación del relé antes de la resistencia de 220 Ω, el potenciómetro de 10 kΩ y el pulsador de 4 pines), el mapeo real para **A07 — Línea de Embotellado** es:
 
 | Componente Físico | Pin Físico ESP32 (38 pines) | GPIO | Conexión Exacta | Rol en A07 / Tag en Ubidots |
 | :--- | :---: | :---: | :--- | :--- |
-| **Potenciómetro 10 kΩ** *(nuevo)* | **Pin 5** (izq.) | `GPIO 34` (ADC1) | Extremos a `Pin 1 (3V3)` y `GND común`; pata central a `GPIO 34` *(no usar 5V)* | **`nivel_llenado` (0–100%)**: permite variar el nivel en vivo y disparar alarma `<85%` / `>98%` |
-| **Sensor DHT11** | **Pin 11** (izq.) | `GPIO 27` | `VCC` → `Pin 1 (3V3)`, `OUT` → `Pin 11`, `GND` → `GND común` | **`temperatura_ambiente` / `humedad_ambiente`**: telemetría ambiental real de planta |
-| **Relé 5V + LED (220 Ω)** | **Pin 26** (der.) | `GPIO 4` | `Pin 26` llega a una fila → camino 1 directo a `IN` del Relé; camino 2 a `R 220 Ω` → ánodo LED → `GND común`. Relé `VCC` → `Pin 19 (Vin 5V)`, `GND` → `GND común` (`Pin 38`) | **Actuador principal de línea (`cmd_linea` Downlink → Relé/LED + `estado_linea_ack` Uplink)** |
-| **Lógica interna ESP32** | — | — | Máquina de estados no bloqueante controlada por `cmd_linea` y `cmd_velocidad` | `velocidad_linea`, `estado_estaciones` (0–3), `envases_contados`, `envases_rechazados` |
+| **Potenciómetro 10 kΩ** | **Pin 5** (izq.) | `GPIO 34` (ADC1) | Extremos a `Pin 1 (3V3)` y `GND común`; pata central a `GPIO 34` *(no usar 5V)* | **`nivel_llenado` (0–100%)**: `85–98%` OK, `<85%` Subllenado (`codigo_falla=1`), `>98%` Sobrellenado (`codigo_falla=2`) |
+| **Pulsador 4 pines** | **Pin 7** (izq.) | `GPIO 32` (`INPUT_PULLUP`) | Una pata a `Pin 7`; pata en diagonal opuesta a `GND común` (`Pin 38`) | **Fallas físicas:** clic corto = Falta de tapas (`codigo_falla=3`); mantener ≥ 2 s = Atasco (`codigo_falla=4`, paro físico del relé) |
+| **Relé 5V + LED (220 Ω)** | **Pin 26** (der.) | `GPIO 4` | `Pin 26` llega a una fila → camino 1 directo a `IN` del Relé (antes de R); camino 2 a `R 220 Ω` → ánodo LED → `GND común`. Relé `VCC` → `Pin 19 (Vin 5V)`, `GND` → `GND común` (`Pin 38`) | **Actuador principal de línea (`cmd_linea` Downlink → Relé/LED + `estado_linea_ack` Uplink)** |
+| **LED azul integrado** | En placa | `GPIO 2` | Integrado en el ESP32 | **Flujo visual de botellas:** parpadea al ritmo de `cmd_velocidad` (y rápido en atasco) |
+| **Lógica interna ESP32** | — | — | Máquina de estados no bloqueante + filtro ADC de 3 etapas | `velocidad_linea`, `estado_estaciones` (0–3), `envases_contados`, `envases_rechazados`, `eficiencia_pct` |
 
-> **Verificación rápida antes de encender:** (1) Confirmar que `GND` del DHT11 esté unido al `GND común` (`Pin 38`); (2) comprobar si tu módulo relé activa con `HIGH` o `LOW` (si activa en `LOW`, solo invertimos `RELE_ON`/`RELE_OFF` en el firmware).
+> **Verificación rápida:** Consulta la guía detallada en [`hardware_esquematicos/PINOUT_Y_CABLEADO_ESP32_38PINES.md`](hardware_esquematicos/PINOUT_Y_CABLEADO_ESP32_38PINES.md).
 
 ### 2.2. Tabla Modular de Expansión (Opcional si se añaden más sensores en enero)
 
